@@ -52,7 +52,7 @@ class _LoginScreenState extends State<LoginScreen> {
       _statusMessage = 'Sending Wi-Fi credentials to ESP32...';
     });
 
-    final ok = await _provision.connectEspToWifi(
+    final ip = await _provision.connectEspToWifi(
       deviceCode: _codeController.text.trim(),
       ssid: ssid,
       password: _passwordController.text,
@@ -60,11 +60,14 @@ class _LoginScreenState extends State<LoginScreen> {
     if (!mounted) return;
     setState(() => _isBusy = false);
 
-    if (ok) {
+    if (ip != null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Connected! ESP32 beeped confirmation.'), behavior: SnackBarBehavior.floating),
+        SnackBar(
+          content: Text('ESP32 beeped and joined Wi-Fi at $ip. Switch your phone to home Wi-Fi.'),
+          behavior: SnackBarBehavior.floating,
+        ),
       );
-      Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => const HomeScreen()));
+      Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => HomeScreen(deviceIp: ip)));
     } else {
       setState(() => _statusMessage = 'Wi-Fi setup failed. Check SSID/password and ESP32 connection.');
     }

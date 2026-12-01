@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../models/telemetry_log.dart';
+import '../services/sqlite_api_service.dart';
+
 class SummaryTab extends StatefulWidget {
   const SummaryTab({super.key});
 
@@ -8,18 +11,22 @@ class SummaryTab extends StatefulWidget {
 }
 
 class _SummaryTabState extends State<SummaryTab> {
+  final _api = NodeRedApiService();
   String _range = 'Daily';
+  late Future<List<TelemetryLog>> _telemetry;
 
-  // shortcut: hardcoded sample data until SQL/MQTT telemetry endpoint is wired.
-  List<double> get _series => switch (_range) {
-        'Monthly' => [28.4, 29.1, 30.2, 29.8, 28.9, 27.6, 28.5],
-        'Yearly' => [26.5, 27.8, 29.5, 31.2, 32.0, 30.8, 29.4, 29.1, 28.7, 28.2, 27.5, 26.8],
-        _ => [27.0, 27.5, 28.8, 30.1, 31.0, 29.6, 28.3],
-      };
+  @override
+  void initState() {
+    super.initState();
+    _reload();
+  }
+
+  void _reload() {
+    _telemetry = _api.fetchTelemetry(_range);
+  }
 
   @override
   Widget build(BuildContext context) {
-    final values = _series;
     return Padding(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -35,7 +42,13 @@ class _SummaryTabState extends State<SummaryTab> {
                   DropdownMenuItem(value: 'Monthly', child: Text('Monthly')),
                   DropdownMenuItem(value: 'Yearly', child: Text('Yearly')),
                 ],
-                onChanged: (v) => setState(() => _range = v ?? 'Daily'),
+                onChanged: (v) {
+                  if (v == null || v == _range) return;
+                  setState(() {
+                    _range = v;
+                    _reload();
+                  });
+                },
               ),
             ],
           ),
@@ -44,13 +57,29 @@ class _SummaryTabState extends State<SummaryTab> {
             child: Card(
               child: Padding(
                 padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('$_range view (°C)'),
-                    const SizedBox(height: 12),
-                    Expanded(child: CustomPaint(painter: _TempLinePainter(values), child: const SizedBox.expand())),
-                  ],
+                child: FutureBuilder<List<TelemetryLog>>(
+                  future: _telemetry,
+                  builder: (context, snapshot) {
+                    if (snapshot.connectionState != ConnectionState.done) {
+                      return const Center(child: CircularProgressIndicator());
+                    }
+                    if (snapshot.hasError) {
+                      return Center(child: Text('Could not load telemetry: ${snapshot.error}'));
+                    }
+                    final logs = snapshot.data ?? const <TelemetryLog>[];
+                    if (logs.isEmpty) {
+                      return const Center(child: Text('No telemetry rows in this range yet.'));
+                    }
+                    final values = logs.map((e) => e.temperature).toList();
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('$_range view (°C)  •  ${logs.length} rows  •  latest ${logs.last.temperature.toStringAsFixed(1)}°C'),
+                        const SizedBox(height: 12),
+                        Expanded(child: CustomPaint(painter: _TempLinePainter(values), child: const SizedBox.expand())),
+                      ],
+                    );
+                  },
                 ),
               ),
             ),

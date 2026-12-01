@@ -8,6 +8,7 @@ class RelayControlCard extends StatelessWidget {
   final bool isOverride;
   final int timerMinutes;
   final int remainingSec;
+  final bool enabled;
   final ValueChanged<bool> onTogglePower;
   final ValueChanged<bool> onToggleOverride;
   final ValueChanged<int?> onSelectTimer;
@@ -21,6 +22,7 @@ class RelayControlCard extends StatelessWidget {
     required this.isOverride,
     required this.timerMinutes,
     required this.remainingSec,
+    this.enabled = true,
     required this.onTogglePower,
     required this.onToggleOverride,
     required this.onSelectTimer,
@@ -51,7 +53,7 @@ class RelayControlCard extends StatelessWidget {
                     ],
                   ),
                 ),
-                Switch(value: isOn, onChanged: onTogglePower),
+                Switch(value: isOn, onChanged: enabled ? onTogglePower : null),
               ],
             ),
             const Divider(height: 24),
@@ -59,7 +61,7 @@ class RelayControlCard extends StatelessWidget {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 const Expanded(child: Text('Override sensor auto-control')),
-                Switch(value: isOverride, onChanged: onToggleOverride),
+                Switch(value: isOverride, onChanged: enabled ? onToggleOverride : null),
               ],
             ),
             Row(
@@ -75,7 +77,7 @@ class RelayControlCard extends StatelessWidget {
                     DropdownMenuItem(value: 30, child: Text('30 min')),
                     DropdownMenuItem(value: 60, child: Text('60 min')),
                   ],
-                  onChanged: onSelectTimer,
+                  onChanged: enabled ? onSelectTimer : null,
                 ),
               ],
             ),

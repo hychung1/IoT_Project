@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
+
 import '../widgets/voice_ai_sheet.dart';
 import 'dashboard.dart';
 import 'settings.dart';
 import 'summary.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  final String deviceIp;
+
+  const HomeScreen({super.key, required this.deviceIp});
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -17,7 +20,11 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     const titles = ['Dashboard', 'Summary', 'Settings'];
-    const pages = [DashboardTab(), SummaryTab(), SettingsTab()];
+    final pages = <Widget>[
+      const DashboardTab(),
+      const SummaryTab(),
+      SettingsTab(deviceIp: widget.deviceIp),
+    ];
 
     return Scaffold(
       appBar: AppBar(
@@ -30,7 +37,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ],
       ),
-      body: pages[_tabIndex],
+      body: IndexedStack(index: _tabIndex, children: pages),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tabIndex,
         onDestinationSelected: (idx) => setState(() => _tabIndex = idx),

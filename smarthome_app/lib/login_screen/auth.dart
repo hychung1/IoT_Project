@@ -1,11 +1,17 @@
 import 'dart:convert';
+
 import 'package:http/http.dart' as http;
+
 import '../models/device_config.dart';
 
 class DeviceAuthService {
+  final http.Client _client;
+
+  DeviceAuthService({http.Client? client}) : _client = client ?? http.Client();
+
   Future<bool> verifyDeviceCode(String code) async {
     try {
-      final res = await http
+      final res = await _client
           .post(
             Uri.parse('${DeviceConfig.espBaseUrl}/pair'),
             headers: {'Content-Type': 'application/x-www-form-urlencoded'},

@@ -2,6 +2,8 @@
 # Ignore PlatformIO build artifacts
 doAn_IoT/.pio/build/
 
-# Ignore everything in SmartHome except the .ino sketch
+# Ignore everything in SmartHome except .ino sketches
 SmartHome/*
-!SmartHome/SmartHome_v1.ino
+!SmartHome/*/
+!SmartHome/*.ino
+!SmartHome/**/*.ino
