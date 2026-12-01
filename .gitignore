@@ -1,0 +1,7 @@
+# C:\Users\JC\Documents\IoT\doAn\.gitignore
+# Ignore PlatformIO build artifacts
+doAn_IoT/.pio/build/
+
+# Ignore everything in SmartHome except the .ino sketch
+SmartHome/*
+!SmartHome/SmartHome_v1.ino
