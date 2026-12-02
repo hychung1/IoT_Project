@@ -10,12 +10,13 @@
 #include <Preferences.h>
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
+#include <esp_system.h>
 #include <time.h>
 
 // ==========================================
-// 1. SECRET DEVICE CODE & PROVISIONING AP
+// 1. SECRET DEVICE CODE, WIFI, NTP & MQTT
 // ==========================================
-const char* SECRET_DEVICE_CODE = "SH-482910"; // Match what Flutter verifies
+const char* SECRET_DEVICE_CODE = "SH-482910";
 const char* AP_SSID            = "SmartHome_Setup";
 const char* AP_PASS            = "12345678";
 
@@ -24,22 +25,22 @@ const int   daylightOffset_sec = 0;
 
 String savedSsid   = "";
 String savedPass   = "";
-String mqttHost    = "192.168.10.10";
+String mqttHost    = "192.168.1.50";
 int    mqttPort    = 1883;
 String ntpServer   = "pool.ntp.org";
 
-const char* TOPIC_TELEMETRY = "smarthome/telemetry";
-const char* TOPIC_EVENTS    = "smarthome/events";
-const char* TOPIC_CMD_RELAY = "smarthome/cmd/relay";
+const char* TOPIC_TELEMETRY  = "smarthome/telemetry";
+const char* TOPIC_EVENTS     = "smarthome/events";
+const char* TOPIC_CMD_RELAY  = "smarthome/cmd/relay";
 
 bool isWifiConnected = false;
 bool apModeActive    = false;
-unsigned long lastWiFiCheckTime = 0;
-unsigned long lastMqttReconnectMs = 0;
+unsigned long lastWiFiCheckTime    = 0;
+unsigned long lastMqttReconnectMs  = 0;
 unsigned long lastTelemetryPublishMs = 0;
-const unsigned long WIFI_CHECK_INTERVAL = 30000;
-const unsigned long MQTT_RECONNECT_INTERVAL = 5000;
-const unsigned long TELEMETRY_INTERVAL_MS = 5000;
+const unsigned long WIFI_CHECK_INTERVAL      = 30000;
+const unsigned long MQTT_RECONNECT_INTERVAL  = 5000;
+const unsigned long TELEMETRY_INTERVAL_MS    = 5000;
 
 Preferences prefs;
 WebServer server(80);
@@ -75,7 +76,7 @@ PubSubClient mqttClient(wifiClient);
 const String validUID = "01 02 03 04";
 
 // ==========================================
-// 4. GLOBALS & DOOR STATE
+// 4. GLOBALS, OVERRIDES, TIMERS & DOOR STATE
 // ==========================================
 LiquidCrystal_I2C lcd(0x27, 16, 2);
 DHT dht(DHTPIN, DHTTYPE);
@@ -93,11 +94,8 @@ bool lightOverride = false;
 bool lightManualOn = false;
 unsigned long lightTimerEndMs = 0;
 
-bool currentFanRelayOn = false;
+bool currentFanRelayOn   = false;
 bool currentLightRelayOn = false;
-
-unsigned long exitPressedAt = 0;
-bool exitWasPressed = false;
 
 enum DoorLockState { LOCKED, UNLOCKED_WAIT_OPEN, UNLOCKED_WAIT_CLOSE };
 DoorLockState lockState = LOCKED;
@@ -133,7 +131,7 @@ void playWrongCardAlert() {
 }
 
 // ==========================================
-// 6. MQTT & RELAY COMMANDS
+// 6. MQTT & JSON HELPERS
 // ==========================================
 void publishEvent(const char* eventType, const String& detail) {
   if (!mqttClient.connected()) return;
@@ -171,31 +169,38 @@ void handleRelayCommandPayload(const String& payload) {
   bool overrideVal = doc["override"] | true;
   bool state = doc["state"] | false;
   int timerSec = doc["timerSec"] | 0;
+
   unsigned long now = millis();
 
   if (strcmp(device, "fan") == 0) {
     if (hasOverrideField && !overrideVal) {
       fanOverride = false;
       fanTimerEndMs = 0;
+      Serial.println("[MQTT] Fan returned to AUTO mode");
       publishEvent("fan_mode", "auto");
       return;
     }
     fanOverride = true;
-    fanManualOn = timerSec > 0 ? true : state;
-    fanTimerEndMs = timerSec > 0 ? now + (unsigned long)timerSec * 1000UL : 0;
+    fanManualOn = state;
+    fanTimerEndMs = (timerSec > 0) ? (now + (unsigned long)timerSec * 1000UL) : 0;
+    if (timerSec > 0) fanManualOn = true;
     setFanRelay(fanManualOn);
+    Serial.printf("[MQTT] Fan OVERRIDE state=%d timerSec=%d\n", fanManualOn, timerSec);
     publishEvent("fan_override", fanManualOn ? "on" : "off");
   } else if (strcmp(device, "light") == 0) {
     if (hasOverrideField && !overrideVal) {
       lightOverride = false;
       lightTimerEndMs = 0;
+      Serial.println("[MQTT] Light returned to AUTO mode");
       publishEvent("light_mode", "auto");
       return;
     }
     lightOverride = true;
-    lightManualOn = timerSec > 0 ? true : state;
-    lightTimerEndMs = timerSec > 0 ? now + (unsigned long)timerSec * 1000UL : 0;
+    lightManualOn = state;
+    lightTimerEndMs = (timerSec > 0) ? (now + (unsigned long)timerSec * 1000UL) : 0;
+    if (timerSec > 0) lightManualOn = true;
     setLightRelay(lightManualOn);
+    Serial.printf("[MQTT] Light OVERRIDE state=%d timerSec=%d\n", lightManualOn, timerSec);
     publishEvent("light_override", lightManualOn ? "on" : "off");
   }
 }
@@ -203,32 +208,49 @@ void handleRelayCommandPayload(const String& payload) {
 void mqttCallback(char* topic, byte* payload, unsigned int length) {
   String msg;
   msg.reserve(length);
-  for (unsigned int i = 0; i < length; i++) msg += (char)payload[i];
-  if (strcmp(topic, TOPIC_CMD_RELAY) == 0) handleRelayCommandPayload(msg);
+  for (unsigned int i = 0; i < length; i++) {
+    msg += (char)payload[i];
+  }
+  Serial.printf("[MQTT] %s -> %s\n", topic, msg.c_str());
+
+  if (strcmp(topic, TOPIC_CMD_RELAY) == 0) {
+    handleRelayCommandPayload(msg);
+  }
 }
 
 void ensureMqttConnected() {
-  if (!isWifiConnected || mqttClient.connected()) return;
-  if (millis() - lastMqttReconnectMs < MQTT_RECONNECT_INTERVAL) return;
-  lastMqttReconnectMs = millis();
+  if (!isWifiConnected) return;
+  if (mqttClient.connected()) return;
+
+  unsigned long now = millis();
+  if (now - lastMqttReconnectMs < MQTT_RECONNECT_INTERVAL) return;
+  lastMqttReconnectMs = now;
 
   mqttClient.setServer(mqttHost.c_str(), mqttPort);
   mqttClient.setCallback(mqttCallback);
 
   String clientId = "esp32-smarthome-" + String((uint32_t)ESP.getEfuseMac(), HEX);
+  Serial.print("[MQTT] Connecting to ");
+  Serial.print(mqttHost);
+  Serial.print(":");
+  Serial.print(mqttPort);
+  Serial.print(" ... ");
+
   if (mqttClient.connect(clientId.c_str())) {
+    Serial.println("connected");
     mqttClient.subscribe(TOPIC_CMD_RELAY);
     publishEvent("mqtt_connected", WiFi.localIP().toString());
   } else {
-    Serial.print("[MQTT] connect failed, rc=");
+    Serial.print("failed, rc=");
     Serial.println(mqttClient.state());
   }
 }
 
 void publishTelemetry(float temp, float hum, int ldrVal, bool hasPerson, int reedState) {
   if (!mqttClient.connected()) return;
-  if (millis() - lastTelemetryPublishMs < TELEMETRY_INTERVAL_MS) return;
-  lastTelemetryPublishMs = millis();
+  unsigned long now = millis();
+  if (now - lastTelemetryPublishMs < TELEMETRY_INTERVAL_MS) return;
+  lastTelemetryPublishMs = now;
 
   JsonDocument doc;
   doc["temp"] = temp;
@@ -253,7 +275,7 @@ void loadConfigFromNVS() {
   prefs.begin("smarthome", true);
   savedSsid = prefs.getString("ssid", "");
   savedPass = prefs.getString("pass", "");
-  mqttHost  = prefs.getString("mqtt_host", "192.168.10.10");
+  mqttHost  = prefs.getString("mqtt_host", "192.168.1.50");
   mqttPort  = prefs.getInt("mqtt_port", 1883);
   ntpServer = prefs.getString("ntp_srv", "pool.ntp.org");
   prefs.end();
@@ -305,10 +327,6 @@ bool connectToSavedWifi(int maxAttempts = 20) {
 }
 
 void handlePairEndpoint() {
-  if (!apModeActive) {
-    server.send(403, "application/json", "{\"ok\":false,\"error\":\"Pairing AP is off\"}");
-    return;
-  }
   String code = server.arg("code");
   if (code == SECRET_DEVICE_CODE) {
     server.send(200, "application/json", "{\"ok\":true,\"message\":\"Device code verified\"}");
@@ -318,10 +336,6 @@ void handlePairEndpoint() {
 }
 
 void handleProvisionEndpoint() {
-  if (!apModeActive) {
-    server.send(403, "application/json", "{\"ok\":false,\"error\":\"Pairing AP is off\"}");
-    return;
-  }
   String code = server.arg("code");
   String ssid = server.arg("ssid");
   String pass = server.arg("password");
@@ -335,10 +349,7 @@ void handleProvisionEndpoint() {
     return;
   }
 
-  String oldSsid = savedSsid;
-  String oldPass = savedPass;
-  savedSsid = ssid;
-  savedPass = pass;
+  saveWifiToNVS(ssid, pass);
 
   lcd.clear();
   lcd.setCursor(0, 0);
@@ -348,8 +359,6 @@ void handleProvisionEndpoint() {
 
   bool ok = connectToSavedWifi(20);
   if (ok) {
-    // Flush first: the phone is still associated with the AP when it reads this response.
-    saveWifiToNVS(ssid, pass);
     playProvisionSuccessBeep();
     lcd.clear();
     lcd.setCursor(0, 0);
@@ -358,55 +367,15 @@ void handleProvisionEndpoint() {
     lcd.print(WiFi.localIP().toString());
     server.send(200, "application/json",
                 "{\"ok\":true,\"beep\":true,\"ip\":\"" + WiFi.localIP().toString() + "\"}");
-    server.client().flush();
-    WiFi.softAPdisconnect(true);
-    WiFi.mode(WIFI_STA);
-    apModeActive = false;
   } else {
-    savedSsid = oldSsid;
-    savedPass = oldPass;
     playWrongCardAlert();
     server.send(500, "application/json", "{\"ok\":false,\"error\":\"Could not join Wi-Fi\"}");
-  }
-}
-
-void handleConfigEndpoint() {
-  String code = server.arg("code");
-  if (code != SECRET_DEVICE_CODE) {
-    server.send(401, "application/json", "{\"ok\":false,\"error\":\"Invalid device code\"}");
-    return;
-  }
-
-  String host = server.arg("mqtt_host");
-  String port = server.arg("mqtt_port");
-  String ntp = server.arg("ntp_srv");
-  int portNum = port.toInt();
-  if (host.length() > 0 || (portNum > 0 && portNum <= 65535) || ntp.length() > 0) {
-    prefs.begin("smarthome", false);
-    if (host.length() > 0) {
-      prefs.putString("mqtt_host", host);
-      mqttHost = host;
-    }
-    if (portNum > 0 && portNum <= 65535) {
-      prefs.putInt("mqtt_port", portNum);
-      mqttPort = portNum;
-    }
-    if (ntp.length() > 0) {
-      prefs.putString("ntp_srv", ntp);
-      ntpServer = ntp;
-    }
-    prefs.end();
-    configTime(gmtOffset_sec, daylightOffset_sec, ntpServer.c_str());
-    server.send(200, "application/json", "{\"ok\":true}");
-  } else {
-    server.send(400, "application/json", "{\"ok\":false,\"error\":\"No valid config\"}");
   }
 }
 
 void setupProvisioningServer() {
   server.on("/pair", HTTP_POST, handlePairEndpoint);
   server.on("/provision", HTTP_POST, handleProvisionEndpoint);
-  server.on("/config", HTTP_POST, handleConfigEndpoint);
   server.begin();
 }
 
@@ -433,10 +402,11 @@ void checkWiFiConnection() {
 }
 
 // ==========================================
-// 7. SERVO DOOR LOCK LOGIC
+// 8. SERVO DOOR LOCK LOGIC
 // ==========================================
 void unlockDoor(String source) {
   Serial.println("[LOCK] Mo chot cua tu: " + source);
+  publishEvent("door_unlock", source);
 
   lcd.clear();
   lcd.setCursor(0, 0);
@@ -462,10 +432,12 @@ void processDoorLockSystem() {
       if (reedState == HIGH) {
         lockState = UNLOCKED_WAIT_CLOSE;
         Serial.println("[LOCK] Cua da mo ra. Giu nguyen chot...");
+        publishEvent("door_opened", "reed_high");
       } else if (millis() - doorOpenTimeoutTimer >= OPEN_TIMEOUT) {
         doorServo.write(0);
         lockState = LOCKED;
         doorOpenTimeoutTimer = 0;
+        publishEvent("door_relock_timeout", "5s");
 
         playBuzzerBeep(1000, 100);
         lcd.clear();
@@ -486,6 +458,7 @@ void processDoorLockSystem() {
           doorServo.write(0);
           lockState = LOCKED;
           doorClosedTimer = 0;
+          publishEvent("door_locked", "closed_2s");
 
           playBuzzerBeep(1000, 100);
           lcd.clear();
@@ -498,20 +471,15 @@ void processDoorLockSystem() {
 }
 
 void checkExitButton() {
-  bool pressed = digitalRead(EXIT_BTN_PIN) == LOW;
-  if (pressed && !exitWasPressed) exitPressedAt = millis();
-
-  if (!pressed && exitWasPressed && millis() - exitPressedAt >= 3000) {
-    startProvisioningAP();
-    playBuzzerBeep(1800, 150);
-  } else if (pressed && !exitWasPressed && lockState == LOCKED) {
-    unlockDoor("NUT TRONG NHA");
+  if (digitalRead(EXIT_BTN_PIN) == LOW) {
+    if (lockState == LOCKED) {
+      unlockDoor("NUT TRONG NHA");
+    }
   }
-  exitWasPressed = pressed;
 }
 
 // ==========================================
-// 8. RFID AUTHENTICATION
+// 9. RFID AUTHENTICATION
 // ==========================================
 void checkRFID() {
   if (!rfid.PICC_IsNewCardPresent() || !rfid.PICC_ReadCardSerial()) return;
@@ -529,6 +497,7 @@ void checkRFID() {
       unlockDoor("RFID: " + scannedUID);
     }
   } else {
+    publishEvent("rfid_denied", scannedUID);
     lcd.clear();
     lcd.setCursor(0, 0);
     lcd.print("THE KHONG HOP LE");
@@ -544,7 +513,7 @@ void checkRFID() {
 }
 
 // ==========================================
-// 9. AUTOMATION & LCD DISPLAY
+// 10. AUTOMATION, OVERRIDES, TIMERS & LCD
 // ==========================================
 void processAutomation() {
   float temp = dht.readTemperature();
@@ -552,46 +521,53 @@ void processAutomation() {
   int ldrVal = analogRead(LDR_PIN);
   int pirState = digitalRead(PIR_PIN);
   int reedState = digitalRead(REED_PIN);
-  bool validTemp = !isnan(temp) && !isnan(hum);
-  if (!validTemp) {
-    temp = 0;
-    hum = 0;
-  }
+
+  if (isnan(temp) || isnan(hum)) return;
+
   unsigned long now = millis();
 
-  if (pirState == HIGH) lastMotionTime = now;
+  if (pirState == HIGH) {
+    lastMotionTime = now;
+  }
   bool hasPerson = (now - lastMotionTime < OFF_TIMEOUT);
 
+  // Check auto-off timers for manual overrides
   if (fanOverride && fanTimerEndMs > 0 && now >= fanTimerEndMs) {
     fanTimerEndMs = 0;
     fanManualOn = false;
+    setFanRelay(false);
     publishEvent("fan_timer_expired", "off");
   }
   if (lightOverride && lightTimerEndMs > 0 && now >= lightTimerEndMs) {
     lightTimerEndMs = 0;
     lightManualOn = false;
+    setLightRelay(false);
     publishEvent("light_timer_expired", "off");
   }
 
   bool isTimeNight = false;
   struct tm timeinfo;
   if (isWifiConnected && getLocalTime(&timeinfo)) {
-    if (timeinfo.tm_hour >= 17 && timeinfo.tm_hour < 24) isTimeNight = true;
+    if (timeinfo.tm_hour >= 17 && timeinfo.tm_hour < 24) {
+      isTimeNight = true;
+    }
   }
 
+  // Fan control (override blocks auto until cleared)
   if (fanOverride) {
     setFanRelay(fanManualOn);
   } else if (hasPerson) {
-    setFanRelay(validTemp && temp > 28.0);
+    setFanRelay(temp > 28.0);
   } else {
     setFanRelay(false);
   }
 
-  bool isDarkByLDR = (ldrVal > 2000);
-  bool shouldLight = isWifiConnected ? (isDarkByLDR || isTimeNight) : isDarkByLDR;
+  // Light control (override blocks auto until cleared)
   if (lightOverride) {
     setLightRelay(lightManualOn);
   } else if (hasPerson) {
+    bool isDarkByLDR = (ldrVal > 2000);
+    bool shouldLight = isWifiConnected ? (isDarkByLDR || isTimeNight) : isDarkByLDR;
     setLightRelay(shouldLight);
   } else {
     setLightRelay(false);
@@ -618,6 +594,7 @@ void processAutomation() {
       lcd.print("C H:");
       lcd.print((int)hum);
       lcd.print("%          ");
+
       lcd.setCursor(0, 1);
       lcd.print("Cua:");
       lcd.print(reedState == LOW ? "D" : "M");
@@ -639,10 +616,15 @@ void processAutomation() {
 }
 
 // ==========================================
-// 10. SETUP & LOOP
+// 11. SETUP & LOOP
 // ==========================================
 void setup() {
   Serial.begin(115200);
+  delay(500);
+  Serial.println();
+  Serial.println("=== SmartHome boot ===");
+  Serial.print("Reset reason: ");
+  Serial.println((int)esp_reset_reason());
 
   pinMode(PIR_PIN, INPUT);
   pinMode(LDR_PIN, INPUT);
@@ -656,22 +638,25 @@ void setup() {
   setFanRelay(false);
   setLightRelay(false);
   digitalWrite(BUZZER_PIN, LOW);
+  Serial.println("[BOOT] GPIO ready");
 
   lcd.init();
   lcd.backlight();
+  Serial.println("[BOOT] LCD ready");
 
   dht.begin();
   doorServo.setPeriodHertz(50);
   doorServo.attach(SERVO_PIN, 500, 2400);
   doorServo.write(0);
+  Serial.println("[BOOT] DHT/servo ready");
 
   SPI.begin();
   rfid.PCD_Init();
+  Serial.println("[BOOT] RFID ready");
 
   loadConfigFromNVS();
   setupProvisioningServer();
-  mqttClient.setServer(mqttHost.c_str(), mqttPort);
-  mqttClient.setCallback(mqttCallback);
+  Serial.println("[BOOT] config/HTTP ready");
 
   lcd.setCursor(0, 0);
   lcd.print("SmartHome Boot");
@@ -690,6 +675,7 @@ void setup() {
   delay(1500);
   lcd.clear();
   lastMotionTime = millis();
+  Serial.println("[BOOT] setup done");
 }
 
 void loop() {
