@@ -7,3 +7,4 @@ SmartHome/*
 !SmartHome/*/
 !SmartHome/*.ino
 !SmartHome/**/*.ino
+SmartHome/**/build/

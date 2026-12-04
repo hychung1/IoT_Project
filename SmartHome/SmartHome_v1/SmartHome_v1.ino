@@ -16,7 +16,7 @@
 // ==========================================
 // 1. SECRET DEVICE CODE & PROVISIONING AP
 // ==========================================
-const char* SECRET_DEVICE_CODE = "SH-482910"; // Match what Flutter verifies
+String deviceCode = ""; // per-device, generated once and shown on the LCD
 const char* AP_SSID            = "SmartHome_Setup";
 const char* AP_PASS            = "12345678";
 
@@ -25,7 +25,7 @@ const int   daylightOffset_sec = 0;
 
 String savedSsid   = "";
 String savedPass   = "";
-String mqttHost    = "192.168.10.10";
+String mqttHost    = "";
 int    mqttPort    = 1883;
 String ntpServer   = "pool.ntp.org";
 
@@ -35,6 +35,8 @@ const char* TOPIC_CMD_RELAY = "smarthome/cmd/relay";
 
 bool isWifiConnected = false;
 bool apModeActive    = false;
+bool apStopRequested = false;
+unsigned long apStopAt = 0;
 unsigned long lastWiFiCheckTime = 0;
 unsigned long lastMqttReconnectMs = 0;
 unsigned long lastTelemetryPublishMs = 0;
@@ -209,7 +211,7 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
 }
 
 void ensureMqttConnected() {
-  if (!isWifiConnected || mqttClient.connected()) return;
+  if (!isWifiConnected || mqttHost.length() == 0 || mqttClient.connected()) return;
   if (millis() - lastMqttReconnectMs < MQTT_RECONNECT_INTERVAL) return;
   lastMqttReconnectMs = millis();
 
@@ -254,10 +256,24 @@ void loadConfigFromNVS() {
   prefs.begin("smarthome", true);
   savedSsid = prefs.getString("ssid", "");
   savedPass = prefs.getString("pass", "");
-  mqttHost  = prefs.getString("mqtt_host", "192.168.10.10");
+  mqttHost  = prefs.getString("mqtt_host", "");
   mqttPort  = prefs.getInt("mqtt_port", 1883);
   ntpServer = prefs.getString("ntp_srv", "pool.ntp.org");
   prefs.end();
+}
+
+void loadOrCreateDeviceCode() {
+  prefs.begin("smarthome", false);
+  deviceCode = prefs.getString("dev_code", "");
+  if (deviceCode.length() == 0) {
+    char buf[12];
+    snprintf(buf, sizeof(buf), "SH-%06u", (unsigned)(esp_random() % 1000000));
+    deviceCode = buf;
+    prefs.putString("dev_code", deviceCode);
+  }
+  prefs.end();
+  Serial.print("[BOOT] Device code: ");
+  Serial.println(deviceCode);
 }
 
 void saveWifiToNVS(const String& ssid, const String& pass) {
@@ -272,12 +288,25 @@ void saveWifiToNVS(const String& ssid, const String& pass) {
 void startProvisioningAP() {
   if (apModeActive) return;
   WiFi.mode(WIFI_AP_STA);
-  WiFi.softAP(AP_SSID, AP_PASS);
+  // Keep the AP on the router's channel so starting it does not drop the phone.
+  int channel = WiFi.status() == WL_CONNECTED ? WiFi.channel() : 1;
+  WiFi.softAP(AP_SSID, AP_PASS, channel);
   apModeActive = true;
+  apStopRequested = false;
   Serial.print("[PROV] AP started: ");
   Serial.print(AP_SSID);
   Serial.print(" | IP: ");
   Serial.println(WiFi.softAPIP());
+}
+
+void stopProvisioningAP() {
+  if (!apModeActive) return;
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_STA);
+  apModeActive = false;
+  apStopRequested = false;
+  lcd.clear();
+  Serial.println("[PROV] AP stopped");
 }
 
 bool connectToSavedWifi(int maxAttempts = 20) {
@@ -311,11 +340,17 @@ void handlePairEndpoint() {
     return;
   }
   String code = server.arg("code");
-  if (code == SECRET_DEVICE_CODE) {
+  if (code == deviceCode) {
     server.send(200, "application/json", "{\"ok\":true,\"message\":\"Device code verified\"}");
   } else {
     server.send(401, "application/json", "{\"ok\":false,\"error\":\"Invalid device code\"}");
   }
+}
+
+void handleStatusEndpoint() {
+  String ip = isWifiConnected ? WiFi.localIP().toString() : "";
+  server.send(200, "application/json",
+              "{\"ok\":true,\"connected\":" + String(isWifiConnected ? "true" : "false") + ",\"ip\":\"" + ip + "\"}");
 }
 
 void handleProvisionEndpoint() {
@@ -327,7 +362,7 @@ void handleProvisionEndpoint() {
   String ssid = server.arg("ssid");
   String pass = server.arg("password");
 
-  if (code != SECRET_DEVICE_CODE) {
+  if (code != deviceCode) {
     server.send(401, "application/json", "{\"ok\":false,\"error\":\"Invalid device code\"}");
     return;
   }
@@ -338,6 +373,7 @@ void handleProvisionEndpoint() {
 
   String oldSsid = savedSsid;
   String oldPass = savedPass;
+  bool alreadyOnThisWifi = WiFi.status() == WL_CONNECTED && WiFi.SSID() == ssid && oldPass == pass;
   savedSsid = ssid;
   savedPass = pass;
 
@@ -347,7 +383,11 @@ void handleProvisionEndpoint() {
   lcd.setCursor(0, 1);
   lcd.print(ssid.substring(0, 16));
 
-  bool ok = connectToSavedWifi(20);
+  bool ok = alreadyOnThisWifi ? true : connectToSavedWifi(20);
+  if (alreadyOnThisWifi) {
+    isWifiConnected = true;
+    Serial.println("[PROV] already on this Wi-Fi, skipping reconnect");
+  }
   if (ok) {
     // Flush first: the phone is still associated with the AP when it reads this response.
     saveWifiToNVS(ssid, pass);
@@ -360,9 +400,8 @@ void handleProvisionEndpoint() {
     server.send(200, "application/json",
                 "{\"ok\":true,\"beep\":true,\"ip\":\"" + WiFi.localIP().toString() + "\"}");
     server.client().flush();
-    WiFi.softAPdisconnect(true);
-    WiFi.mode(WIFI_STA);
-    apModeActive = false;
+    Serial.println("[PROV] success reply sent");
+    // AP stays up until the app calls /done, so /status can still recover a lost reply.
   } else {
     savedSsid = oldSsid;
     savedPass = oldPass;
@@ -373,7 +412,7 @@ void handleProvisionEndpoint() {
 
 void handleConfigEndpoint() {
   String code = server.arg("code");
-  if (code != SECRET_DEVICE_CODE) {
+  if (code != deviceCode) {
     server.send(401, "application/json", "{\"ok\":false,\"error\":\"Invalid device code\"}");
     return;
   }
@@ -397,6 +436,8 @@ void handleConfigEndpoint() {
       ntpServer = ntp;
     }
     prefs.end();
+    mqttClient.disconnect();
+    lastMqttReconnectMs = 0;
     configTime(gmtOffset_sec, daylightOffset_sec, ntpServer.c_str());
     server.send(200, "application/json", "{\"ok\":true}");
   } else {
@@ -404,15 +445,28 @@ void handleConfigEndpoint() {
   }
 }
 
+void handleDoneEndpoint() {
+  // The app calls this only after it has the device IP; now the AP can go away.
+  server.send(200, "application/json", "{\"ok\":true}");
+  apStopRequested = true;
+  apStopAt = millis() + 500;
+}
+
 void setupProvisioningServer() {
   server.on("/pair", HTTP_POST, handlePairEndpoint);
   server.on("/provision", HTTP_POST, handleProvisionEndpoint);
+  server.on("/status", HTTP_GET, handleStatusEndpoint);
+  server.on("/done", HTTP_POST, handleDoneEndpoint);
   server.on("/config", HTTP_POST, handleConfigEndpoint);
   server.begin();
 }
 
 void checkWiFiConnection() {
   server.handleClient();
+
+  if (apStopRequested && apModeActive && (long)(millis() - apStopAt) >= 0) {
+    stopProvisioningAP();
+  }
 
   if (WiFi.status() == WL_CONNECTED) {
     if (!isWifiConnected) {
@@ -502,11 +556,13 @@ void checkExitButton() {
   bool pressed = digitalRead(EXIT_BTN_PIN) == LOW;
   if (pressed && !exitWasPressed) exitPressedAt = millis();
 
-  if (!pressed && exitWasPressed && millis() - exitPressedAt >= 3000) {
-    startProvisioningAP();
-    playBuzzerBeep(1800, 150);
-  } else if (pressed && !exitWasPressed && lockState == LOCKED) {
-    unlockDoor("NUT TRONG NHA");
+  if (!pressed && exitWasPressed) {
+    if (millis() - exitPressedAt >= 3000) {
+      startProvisioningAP();
+      playBuzzerBeep(1800, 150);
+    } else if (lockState == LOCKED) {
+      unlockDoor("NUT TRONG NHA");
+    }
   }
   exitWasPressed = pressed;
 }
@@ -600,7 +656,13 @@ void processAutomation() {
 
   publishTelemetry(temp, hum, ldrVal, hasPerson, reedState);
 
-  if (lockState == LOCKED) {
+  if (apModeActive) {
+    lcd.setCursor(0, 0);
+    lcd.print("Pair SmartHome");
+    lcd.setCursor(0, 1);
+    lcd.print("Code:");
+    lcd.print(deviceCode);
+  } else if (lockState == LOCKED) {
     if (isWifiConnected) {
       unsigned long interval = showClockScreen ? 5000 : 15000;
       if (now - lastDisplayToggle > interval) {
@@ -679,10 +741,10 @@ void setup() {
   Serial.println("[BOOT] RFID ready");
 
   loadConfigFromNVS();
-  setupProvisioningServer();
-  mqttClient.setServer(mqttHost.c_str(), mqttPort);
+  loadOrCreateDeviceCode();
+  if (mqttHost.length() > 0) mqttClient.setServer(mqttHost.c_str(), mqttPort);
   mqttClient.setCallback(mqttCallback);
-  Serial.println("[BOOT] config/HTTP ready");
+  Serial.println(mqttHost.length() > 0 ? "[BOOT] MQTT configured" : "[BOOT] MQTT off until Settings saves a broker");
 
   lcd.setCursor(0, 0);
   lcd.print("SmartHome Boot");
@@ -697,6 +759,10 @@ void setup() {
     lcd.setCursor(0, 1);
     lcd.print("AP:SmartHome_Set");
   }
+
+  // lwIP must be initialized before WebServer::begin() opens its socket.
+  setupProvisioningServer();
+  Serial.println("[BOOT] HTTP ready");
 
   delay(1500);
   lcd.clear();

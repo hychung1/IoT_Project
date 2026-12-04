@@ -61,12 +61,15 @@ class _DashboardTabState extends State<DashboardTab> {
     super.dispose();
   }
 
-  Future<bool> _send(String device, {required bool state, required bool override, int timerSec = 0}) async {
-    final ok = await _api.sendRelayCommand(device: device, state: state, override: override, timerSec: timerSec);
-    if (!ok && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not reach Node-RED. Command not sent.')));
+  Future<bool?> _send(String device, {required bool state, required bool override, int timerSec = 0}) async {
+    final result = await _api.sendRelayCommand(device: device, state: state, override: override, timerSec: timerSec);
+    if (!mounted) return result;
+    if (result == false) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Node-RED rejected the command.')));
+    } else if (result == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Node-RED did not answer. Relay state is unknown.')));
     }
-    return ok;
+    return result;
   }
 
   Future<void> _setPower(String device, bool on) async {
@@ -85,7 +88,7 @@ class _DashboardTabState extends State<DashboardTab> {
     });
 
     final ok = await _send(device, state: on, override: true);
-    if (!ok && mounted) {
+    if (ok == false && mounted) {
       setState(() {
         if (device == 'fan') {
           _fanOn = previousOn;
@@ -114,7 +117,7 @@ class _DashboardTabState extends State<DashboardTab> {
     });
 
     final ok = await _send(device, state: state, override: value, timerSec: timerSec);
-    if (!ok && mounted) {
+    if (ok == false && mounted) {
       setState(() {
         if (device == 'fan') {
           _fanOverride = previousOverride;
@@ -159,7 +162,7 @@ class _DashboardTabState extends State<DashboardTab> {
       override: m > 0 ? true : previousOverride,
       timerSec: m * 60,
     );
-    if (!ok && mounted) {
+    if (ok == false && mounted) {
       setState(() {
         if (device == 'fan') {
           _fanTimerMinutes = previousMinutes;

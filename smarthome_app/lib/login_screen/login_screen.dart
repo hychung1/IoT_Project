@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../home_screen/home_screen.dart';
 import '../services/provisioning_service.dart';
+import '../services/session_store.dart';
 import 'auth.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -52,11 +53,13 @@ class _LoginScreenState extends State<LoginScreen> {
       _statusMessage = 'Sending Wi-Fi credentials to ESP32...';
     });
 
+    final code = _codeController.text.trim();
     final ip = await _provision.connectEspToWifi(
-      deviceCode: _codeController.text.trim(),
+      deviceCode: code,
       ssid: ssid,
       password: _passwordController.text,
     );
+    if (ip != null) await SessionStore.save(DeviceSession(ip: ip, code: code));
     if (!mounted) return;
     setState(() => _isBusy = false);
 
@@ -67,7 +70,9 @@ class _LoginScreenState extends State<LoginScreen> {
           behavior: SnackBarBehavior.floating,
         ),
       );
-      Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => HomeScreen(deviceIp: ip)));
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(builder: (_) => HomeScreen(deviceIp: ip, deviceCode: code)),
+      );
     } else {
       setState(() => _statusMessage = 'Wi-Fi setup failed. Check SSID/password and ESP32 connection.');
     }
@@ -106,7 +111,7 @@ class _LoginScreenState extends State<LoginScreen> {
                         enabled: !_codeVerified && !_isBusy,
                         decoration: const InputDecoration(
                           labelText: 'Enter your device code',
-                          hintText: 'e.g. SH-482910',
+                          hintText: 'Shown on the ESP32 LCD',
                           border: OutlineInputBorder(),
                           prefixIcon: Icon(Icons.key),
                         ),

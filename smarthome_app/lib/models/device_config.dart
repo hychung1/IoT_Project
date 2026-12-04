@@ -7,7 +7,6 @@ class DeviceConfig {
   static const telemetryPath = '/telemetry';
   static const relayPath = '/relay';
 
-  static const deviceCode = 'SH-482910';
   static const fanGpio = 26;
   static const lightGpio = 25;
 }

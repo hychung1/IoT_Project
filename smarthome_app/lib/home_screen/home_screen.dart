@@ -7,8 +7,9 @@ import 'summary.dart';
 
 class HomeScreen extends StatefulWidget {
   final String deviceIp;
+  final String deviceCode;
 
-  const HomeScreen({super.key, required this.deviceIp});
+  const HomeScreen({super.key, required this.deviceIp, required this.deviceCode});
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -23,7 +24,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final pages = <Widget>[
       const DashboardTab(),
       const SummaryTab(),
-      SettingsTab(deviceIp: widget.deviceIp),
+      SettingsTab(deviceIp: widget.deviceIp, deviceCode: widget.deviceCode),
     ];
 
     return Scaffold(

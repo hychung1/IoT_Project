@@ -27,7 +27,8 @@ class NodeRedApiService {
         .toList();
   }
 
-  Future<bool> sendRelayCommand({
+  /// true = accepted, false = rejected, null = no answer (state unknown).
+  Future<bool?> sendRelayCommand({
     required String device,
     required bool state,
     required bool override,
@@ -48,7 +49,7 @@ class NodeRedApiService {
           .timeout(const Duration(seconds: 10));
       return res.statusCode >= 200 && res.statusCode < 300;
     } catch (_) {
-      return false;
+      return null;
     }
   }
 }

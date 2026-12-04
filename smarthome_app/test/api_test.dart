@@ -3,8 +3,10 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart';
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:smarthome_app/login_screen/auth.dart';
 import 'package:smarthome_app/services/provisioning_service.dart';
+import 'package:smarthome_app/services/session_store.dart';
 import 'package:smarthome_app/services/sqlite_api_service.dart';
 
 void main() {
@@ -22,6 +24,7 @@ void main() {
 
   test('provision returns the LAN IP and ignores failed joins', () async {
     final ok = MockClient((req) async {
+      if (req.url.path == '/done') return Response('{"ok":true}', 200);
       expect(req.url.path, '/provision');
       return Response('{"ok":true,"beep":true,"ip":"192.168.10.23"}', 200);
     });
@@ -34,6 +37,30 @@ void main() {
           .connectEspToWifi(deviceCode: 'SH-482910', ssid: 'lab', password: 'wrong'),
       isNull,
     );
+  });
+
+  test('provision falls back to /status when the success reply is lost', () async {
+    final client = MockClient((req) async {
+      if (req.url.path == '/provision') throw ClientException('connection closed');
+      if (req.url.path == '/done') return Response('{"ok":true}', 200);
+      expect(req.url.path, '/status');
+      return Response('{"ok":true,"connected":true,"ip":"192.168.10.23"}', 200);
+    });
+    final service = EspProvisioningService(client: client);
+    expect(await service.connectEspToWifi(deviceCode: 'SH-482910', ssid: 'lab', password: 'pass'), '192.168.10.23');
+  });
+
+  test('session persists device ip and code across restarts', () async {
+    SharedPreferences.setMockInitialValues({});
+    expect(await SessionStore.load(), isNull);
+
+    await SessionStore.save(const DeviceSession(ip: '192.168.10.23', code: 'SH-123456'));
+    final restored = await SessionStore.load();
+    expect(restored?.ip, '192.168.10.23');
+    expect(restored?.code, 'SH-123456');
+
+    await SessionStore.clear();
+    expect(await SessionStore.load(), isNull);
   });
 
   test('telemetry parses SQLite-style rows', () async {
@@ -73,5 +100,19 @@ void main() {
     final ok = await NodeRedApiService(client: client)
         .sendRelayCommand(device: 'fan', state: true, override: true, timerSec: 300);
     expect(ok, isTrue);
+  });
+
+  test('relay reports rejection vs unknown state', () async {
+    final rejected = MockClient((_) async => Response('{"ok":false}', 500));
+    expect(
+      await NodeRedApiService(client: rejected).sendRelayCommand(device: 'fan', state: true, override: true),
+      isFalse,
+    );
+
+    final lost = MockClient((_) async => throw ClientException('timeout'));
+    expect(
+      await NodeRedApiService(client: lost).sendRelayCommand(device: 'fan', state: true, override: true),
+      isNull,
+    );
   });
 }

@@ -3,11 +3,13 @@ import 'package:flutter/material.dart';
 import '../models/device_config.dart';
 import '../login_screen/login_screen.dart';
 import '../services/provisioning_service.dart';
+import '../services/session_store.dart';
 
 class SettingsTab extends StatefulWidget {
   final String deviceIp;
+  final String deviceCode;
 
-  const SettingsTab({super.key, required this.deviceIp});
+  const SettingsTab({super.key, required this.deviceIp, required this.deviceCode});
 
   @override
   State<SettingsTab> createState() => _SettingsTabState();
@@ -37,6 +39,7 @@ class _SettingsTabState extends State<SettingsTab> {
     setState(() => _saving = true);
     final ok = await _provision.updateConfig(
       deviceIp: widget.deviceIp,
+      deviceCode: widget.deviceCode,
       mqttHost: _mqttHost.text.trim(),
       mqttPort: port,
       ntpServer: _ntpServer.text.trim(),
@@ -60,6 +63,8 @@ class _SettingsTabState extends State<SettingsTab> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text('Device settings', style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 4),
+                Text('MQTT stays off until you save a broker here.', style: Theme.of(context).textTheme.bodySmall),
                 const SizedBox(height: 12),
                 TextField(
                   controller: _mqttHost,
@@ -99,7 +104,14 @@ class _SettingsTabState extends State<SettingsTab> {
           leading: const Icon(Icons.wifi_protected_setup),
           title: const Text('Change Wi-Fi / re-pair'),
           subtitle: const Text('Hold the indoor button on the ESP32 for 3 seconds to restart its setup AP.'),
-          onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const LoginScreen())),
+          onTap: () async {
+            await SessionStore.clear();
+            if (!context.mounted) return;
+            Navigator.of(context).pushAndRemoveUntil(
+              MaterialPageRoute(builder: (_) => const LoginScreen()),
+              (_) => false,
+            );
+          },
         ),
         const ListTile(
           leading: Icon(Icons.memory),
