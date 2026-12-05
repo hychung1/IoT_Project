@@ -88,6 +88,40 @@ Defaults are in `smarthome_app/lib/models/device_config.dart` and `doAn_IoT/src/
 The Node-RED flow and SQLite schema are in `node-red/`: import `smarthome-flow.json` and point its
 SQLite config at your database file (the app expects Node-RED on the same host as the MQTT broker).
 
+## Node-RED server (Linux VM)
+
+The lab router has no internet, so the VM must be on the same LAN (bridged adapter, not NAT) and
+reachable as `192.168.10.10` — that address is compiled into the app.
+
+```sh
+sudo apt install -y mosquitto mosquitto-clients sqlite3 build-essential
+bash <(curl -sL https://raw.githubusercontent.com/node-red/linux-installers/master/deb/update-nodejs-and-nodered)
+sudo systemctl enable --now nodered
+cd ~/.node-red && npm install node-red-node-sqlite
+sudo systemctl restart nodered
+```
+
+The ESP32 connects to MQTT without credentials, so Mosquitto must allow anonymous clients on the LAN:
+
+```sh
+sudo tee /etc/mosquitto/conf.d/smarthome.conf >/dev/null <<'EOF'
+listener 1883 0.0.0.0
+allow_anonymous true
+EOF
+sudo systemctl restart mosquitto
+```
+
+Create the database, import `node-red/smarthome-flow.json` from the Node-RED editor, set the
+SQLite config path in the flow (e.g. `/home/YOURUSER/smarthome/smarthome.db`), and Deploy. Then save
+`192.168.10.10` / `1883` in the app's Settings.
+
+```sh
+mkdir -p ~/smarthome
+sqlite3 ~/smarthome/smarthome.db < node-red/schema.sql
+curl -s 'http://localhost:1880/telemetry?range=daily'
+sqlite3 ~/smarthome/smarthome.db "select count(*), max(recorded_at) from telemetry;"
+```
+
 ## Notes
 
 - The app's Daily/Monthly/Yearly chart reads real rows from Node-RED/SQLite; the dashboard tiles read `/latest`.

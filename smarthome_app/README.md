@@ -71,7 +71,7 @@ test/                       API and widget tests
 ## Notes
 
 - The dashboard sensor tiles poll `GET /latest` every 5 s; the chart reads `/telemetry`. Without
-  Node-RED/telemetry they show empty values.
+  Node-RED/telemetry they show empty values. Server setup steps are in the root `README.md`.
 - There is no NTP setting: the lab router has no internet, so the ESP32 keeps no clock and the LCD
   shows sensors only.
 - AI/voice is a placeholder sheet only.
