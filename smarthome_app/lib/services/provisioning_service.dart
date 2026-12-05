@@ -67,7 +67,6 @@ class EspProvisioningService {
     required String deviceCode,
     required String mqttHost,
     required int mqttPort,
-    required String ntpServer,
   }) async {
     try {
       final res = await _client
@@ -78,7 +77,6 @@ class EspProvisioningService {
               'code': deviceCode,
               'mqtt_host': mqttHost,
               'mqtt_port': '$mqttPort',
-              'ntp_srv': ntpServer,
             },
           )
           .timeout(const Duration(seconds: 10));

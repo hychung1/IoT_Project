@@ -86,6 +86,22 @@ void main() {
     expect(logs.first.time.year, 2026);
   });
 
+  test('latest telemetry parses the single-row response', () async {
+    final client = MockClient((req) async {
+      expect(req.url.path, '/latest');
+      return Response(
+        jsonEncode([
+          {'temp': 31.2, 'hum': 55.0, 'ldr': 812, 'motion': 1}
+        ]),
+        200,
+      );
+    });
+    final row = await NodeRedApiService(client: client).fetchLatestTelemetry();
+    expect(row?['temp'], 31.2);
+    expect(row?['ldr'], 812);
+    expect(row?['motion'], 1);
+  });
+
   test('relay command matches the firmware MQTT payload', () async {
     final client = MockClient((req) async {
       expect(req.url.path, '/relay');

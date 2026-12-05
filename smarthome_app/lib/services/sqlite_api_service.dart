@@ -27,6 +27,18 @@ class NodeRedApiService {
         .toList();
   }
 
+  Future<Map<String, dynamic>?> fetchLatestTelemetry() async {
+    final res = await _client
+        .get(Uri.parse(
+          '${DeviceConfig.nodeRedBaseUrl}${DeviceConfig.latestPath}',
+        ))
+        .timeout(const Duration(seconds: 10));
+    if (res.statusCode != 200) return null;
+    final decoded = jsonDecode(res.body);
+    final row = decoded is List ? (decoded.isEmpty ? null : decoded.first) : decoded;
+    return row is Map<String, dynamic> ? row : null;
+  }
+
   /// true = accepted, false = rejected, null = no answer (state unknown).
   Future<bool?> sendRelayCommand({
     required String device,

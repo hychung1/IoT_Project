@@ -7,7 +7,7 @@ The app pairs the board to Wi-Fi, then controls relays and reads history through
 ## Structure
 
 - `doAn_IoT/`: PlatformIO ESP32 firmware (`src/main.cpp`).
-- `SmartHome/SmartHome_v1/SmartHome_v1.ino`: Arduino IDE copy of the same firmware. Keep it in sync with `doAn_IoT/src/main.cpp`.
+- `SmartHome/SmartHome_v2/SmartHome_v2.ino`: Arduino IDE copy of the same firmware. Keep it in sync with `doAn_IoT/src/main.cpp`.
 - `smarthome.db`: SQLite snapshot exported from the Linux server (tables `telemetry` and `events`).
 - `smarthome_app/`: Flutter app for pairing, dashboard control, summaries, and settings.
 
@@ -27,7 +27,7 @@ The app pairs the board to Wi-Fi, then controls relays and reads history through
 | RFID SS / RST | GPIO 5 / GPIO 2 |
 | LCD1602 I2C (0x27) | SDA/SCL |
 
-Relays are active-low. The servo is locked at 0° and opens at 90°.
+Relays are active-low. The servo is locked at 100° and opens at 0°.
 
 ## Firmware
 
@@ -38,7 +38,7 @@ pio run -t upload
 pio device monitor
 ```
 
-Or open `SmartHome/SmartHome_v1/SmartHome_v1.ino` in the Arduino IDE and select the ESP32 board.
+Or open `SmartHome/SmartHome_v2/SmartHome_v2.ino` in the Arduino IDE and select the ESP32 board.
 Library versions are listed in `doAn_IoT/platformio.ini`.
 
 On first boot the ESP32 creates a random device code, stores it in NVS, and shows it on the LCD while
@@ -81,14 +81,17 @@ Defaults are in `smarthome_app/lib/models/device_config.dart` and `doAn_IoT/src/
   - subscribes `smarthome/cmd/relay` with `{"device":"fan|light","state":bool,"override":bool,"timerSec":int}`
 - Phone ↔ Node-RED on `http://192.168.10.10:1880`:
   - `GET /telemetry?range=daily|monthly|yearly` → JSON list of rows with `recorded_at`, `temperature`, `humidity` (matches `smarthome.db`)
+  - `GET /latest` → latest raw row with `temp`, `hum`, `ldr`, `motion` for the dashboard tiles
   - `POST /relay` → same JSON as the MQTT command; Node-RED republishes it to `smarthome/cmd/relay`
-- ESP32 HTTP `/config` (on its LAN IP, requires the device code) saves MQTT host/port and NTP server from the Settings tab.
+- ESP32 HTTP `/config` (on its LAN IP, requires the device code) saves MQTT host/port from the Settings tab.
 
-The Node-RED flow itself is not in this repo; the endpoints above are the expected contract.
+The Node-RED flow and SQLite schema are in `node-red/`: import `smarthome-flow.json` and point its
+SQLite config at your database file (the app expects Node-RED on the same host as the MQTT broker).
 
 ## Notes
 
-- The app's Daily/Monthly/Yearly chart reads real rows from Node-RED/SQLite; it has no bundled sample data.
+- The app's Daily/Monthly/Yearly chart reads real rows from Node-RED/SQLite; the dashboard tiles read `/latest`.
 - Fan/light switches send commands through Node-RED. Sensor automation, manual override, and auto-off timers run on the ESP32.
+- The lab router has no internet: the firmware does not use NTP, so there is no clock and no time/date on the LCD. The light automation uses the LDR only.
 - AI/voice is a placeholder sheet only.
-- `doAn_IoT/src/main.cpp` and `SmartHome/SmartHome_v1/SmartHome_v1.ino` must stay byte-identical.
+- `doAn_IoT/src/main.cpp` and `SmartHome/SmartHome_v2/SmartHome_v2.ino` must stay in sync (only the `validUID` value differs on the flashed board).

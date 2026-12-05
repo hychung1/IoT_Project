@@ -6,7 +6,5 @@ class DeviceConfig {
   static const nodeRedBaseUrl = 'http://192.168.10.10:1880';
   static const telemetryPath = '/telemetry';
   static const relayPath = '/relay';
-
-  static const fanGpio = 26;
-  static const lightGpio = 25;
+  static const latestPath = '/latest';
 }

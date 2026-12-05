@@ -8,3 +8,6 @@ SmartHome/*
 !SmartHome/*.ino
 !SmartHome/**/*.ino
 SmartHome/**/build/
+
+# Local agent log, never commit
+CHECKPOINTS.md

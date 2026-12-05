@@ -1,16 +1,17 @@
 # smarthome_app
 
 Flutter control app for the ESP32 Smart Home project. It pairs the board to Wi-Fi, controls the fan
-and light relays through Node-RED, shows temperature/humidity history, and saves MQTT/NTP settings on
-the ESP32.
+and light relays through Node-RED, shows live sensor readings and temperature history, and saves MQTT
+settings on the ESP32.
 
 ## Screens
 
 - **Pair / Login**: enter the device code shown on the ESP32 LCD, join the `SmartHome_Setup` AP, send
   home Wi-Fi credentials, then beep-confirm.
-- **Dashboard**: fan/light power, sensor override, and per-device auto-off timers.
+- **Dashboard**: live temperature, humidity, LDR and PIR tiles; fan/light power, sensor override, and
+  per-device auto-off timers.
 - **Summary**: temperature chart with Daily / Monthly / Yearly ranges, read from Node-RED.
-- **Settings**: MQTT broker/port, NTP server, and re-pair.
+- **Settings**: MQTT broker/port and re-pair.
 
 ## Requirements
 
@@ -39,8 +40,7 @@ Edit `lib/models/device_config.dart`:
 
 - `espBaseUrl`: setup AP address (`http://192.168.4.1`).
 - `nodeRedBaseUrl`: Node-RED host/port (`http://192.168.10.10:1880`).
-- `telemetryPath` / `relayPath`: `/telemetry` and `/relay`.
-- `fanGpio` / `lightGpio`: display labels only.
+- `telemetryPath` / `relayPath` / `latestPath`: `/telemetry`, `/relay`, `/latest`.
 
 MQTT is disabled on the ESP32 until you save a broker in Settings. The app does not connect to MQTT
 directly; it posts relay commands to Node-RED.
@@ -70,6 +70,9 @@ test/                       API and widget tests
 
 ## Notes
 
-- The chart has no bundled sample data; without Node-RED/telemetry it shows an empty state.
+- The dashboard sensor tiles poll `GET /latest` every 5 s; the chart reads `/telemetry`. Without
+  Node-RED/telemetry they show empty values.
+- There is no NTP setting: the lab router has no internet, so the ESP32 keeps no clock and the LCD
+  shows sensors only.
 - AI/voice is a placeholder sheet only.
 - The app uses the platform HTTP client, so plain `http://` to the LAN is expected for this project.

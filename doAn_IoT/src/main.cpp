@@ -11,7 +11,6 @@
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
 #include <esp_system.h>
-#include <time.h>
 
 // ==========================================
 // 1. SECRET DEVICE CODE & PROVISIONING AP
@@ -20,14 +19,10 @@ String deviceCode = ""; // per-device, generated once and shown on the LCD
 const char* AP_SSID            = "SmartHome_Setup";
 const char* AP_PASS            = "12345678";
 
-const long  gmtOffset_sec      = 7 * 3600;     // UTC+7
-const int   daylightOffset_sec = 0;
-
 String savedSsid   = "";
 String savedPass   = "";
 String mqttHost    = "";
 int    mqttPort    = 1883;
-String ntpServer   = "pool.ntp.org";
 
 const char* TOPIC_TELEMETRY = "smarthome/telemetry";
 const char* TOPIC_EVENTS    = "smarthome/events";
@@ -109,9 +104,6 @@ unsigned long doorClosedTimer = 0;
 const unsigned long LOCK_DELAY = 2000;
 unsigned long doorOpenTimeoutTimer = 0;
 const unsigned long OPEN_TIMEOUT = 5000;
-
-unsigned long lastDisplayToggle = 0;
-bool showClockScreen = false;
 
 // ==========================================
 // 5. BUZZER HELPERS
@@ -258,7 +250,6 @@ void loadConfigFromNVS() {
   savedPass = prefs.getString("pass", "");
   mqttHost  = prefs.getString("mqtt_host", "");
   mqttPort  = prefs.getInt("mqtt_port", 1883);
-  ntpServer = prefs.getString("ntp_srv", "pool.ntp.org");
   prefs.end();
 }
 
@@ -325,7 +316,6 @@ bool connectToSavedWifi(int maxAttempts = 20) {
     isWifiConnected = true;
     Serial.print("[WiFi] Connected! IP: ");
     Serial.println(WiFi.localIP());
-    configTime(gmtOffset_sec, daylightOffset_sec, ntpServer.c_str());
     return true;
   }
 
@@ -419,9 +409,8 @@ void handleConfigEndpoint() {
 
   String host = server.arg("mqtt_host");
   String port = server.arg("mqtt_port");
-  String ntp = server.arg("ntp_srv");
   int portNum = port.toInt();
-  if (host.length() > 0 || (portNum > 0 && portNum <= 65535) || ntp.length() > 0) {
+  if (host.length() > 0 || (portNum > 0 && portNum <= 65535)) {
     prefs.begin("smarthome", false);
     if (host.length() > 0) {
       prefs.putString("mqtt_host", host);
@@ -431,14 +420,9 @@ void handleConfigEndpoint() {
       prefs.putInt("mqtt_port", portNum);
       mqttPort = portNum;
     }
-    if (ntp.length() > 0) {
-      prefs.putString("ntp_srv", ntp);
-      ntpServer = ntp;
-    }
     prefs.end();
     mqttClient.disconnect();
     lastMqttReconnectMs = 0;
-    configTime(gmtOffset_sec, daylightOffset_sec, ntpServer.c_str());
     server.send(200, "application/json", "{\"ok\":true}");
   } else {
     server.send(400, "application/json", "{\"ok\":false,\"error\":\"No valid config\"}");
@@ -472,7 +456,6 @@ void checkWiFiConnection() {
     if (!isWifiConnected) {
       isWifiConnected = true;
       Serial.println("[WiFi] Reconnected!");
-      configTime(gmtOffset_sec, daylightOffset_sec, ntpServer.c_str());
     }
     return;
   }
@@ -501,7 +484,7 @@ void unlockDoor(String source) {
 
   playBuzzerBeep(2000, 150);
 
-  doorServo.write(90);
+  doorServo.write(0);
   lockState = UNLOCKED_WAIT_OPEN;
   doorOpenTimeoutTimer = millis();
 }
@@ -518,7 +501,7 @@ void processDoorLockSystem() {
         lockState = UNLOCKED_WAIT_CLOSE;
         Serial.println("[LOCK] Cua da mo ra. Giu nguyen chot...");
       } else if (millis() - doorOpenTimeoutTimer >= OPEN_TIMEOUT) {
-        doorServo.write(0);
+        doorServo.write(100);
         lockState = LOCKED;
         doorOpenTimeoutTimer = 0;
 
@@ -538,7 +521,7 @@ void processDoorLockSystem() {
         if (doorClosedTimer == 0) {
           doorClosedTimer = millis();
         } else if (millis() - doorClosedTimer >= LOCK_DELAY) {
-          doorServo.write(0);
+          doorServo.write(100);
           lockState = LOCKED;
           doorClosedTimer = 0;
 
@@ -630,12 +613,6 @@ void processAutomation() {
     publishEvent("light_timer_expired", "off");
   }
 
-  bool isTimeNight = false;
-  struct tm timeinfo;
-  if (isWifiConnected && getLocalTime(&timeinfo)) {
-    if (timeinfo.tm_hour >= 17 && timeinfo.tm_hour < 24) isTimeNight = true;
-  }
-
   if (fanOverride) {
     setFanRelay(fanManualOn);
   } else if (hasPerson) {
@@ -644,8 +621,7 @@ void processAutomation() {
     setFanRelay(false);
   }
 
-  bool isDarkByLDR = (ldrVal > 2000);
-  bool shouldLight = isWifiConnected ? (isDarkByLDR || isTimeNight) : isDarkByLDR;
+  bool shouldLight = (ldrVal > 2000);
   if (lightOverride) {
     setLightRelay(lightManualOn);
   } else if (hasPerson) {
@@ -663,41 +639,19 @@ void processAutomation() {
     lcd.print("Code:");
     lcd.print(deviceCode);
   } else if (lockState == LOCKED) {
-    if (isWifiConnected) {
-      unsigned long interval = showClockScreen ? 5000 : 15000;
-      if (now - lastDisplayToggle > interval) {
-        showClockScreen = !showClockScreen;
-        lastDisplayToggle = now;
-        lcd.clear();
-      }
-    } else {
-      showClockScreen = false;
-    }
-
-    if (!showClockScreen) {
-      lcd.setCursor(0, 0);
-      lcd.print("T:");
-      lcd.print((int)temp);
-      lcd.print("C H:");
-      lcd.print((int)hum);
-      lcd.print("%          ");
-      lcd.setCursor(0, 1);
-      lcd.print("Cua:");
-      lcd.print(reedState == LOW ? "D" : "M");
-      lcd.print(" L:");
-      lcd.print(map(ldrVal, 4095, 0, 0, 99));
-      lcd.print(" P:");
-      lcd.print(hasPerson ? "1" : "0");
-    } else if (getLocalTime(&timeinfo)) {
-      char timeStr[17];
-      char dateStr[17];
-      strftime(timeStr, sizeof(timeStr), "Gio:%H:%M:%S", &timeinfo);
-      strftime(dateStr, sizeof(dateStr), "Ngay:%d/%m/%Y", &timeinfo);
-      lcd.setCursor(0, 0);
-      lcd.print(timeStr);
-      lcd.setCursor(0, 1);
-      lcd.print(dateStr);
-    }
+    lcd.setCursor(0, 0);
+    lcd.print("T:");
+    lcd.print((int)temp);
+    lcd.print("C H:");
+    lcd.print((int)hum);
+    lcd.print("%          ");
+    lcd.setCursor(0, 1);
+    lcd.print("Cua:");
+    lcd.print(reedState == LOW ? "D" : "M");
+    lcd.print(" L:");
+    lcd.print(map(ldrVal, 4095, 0, 0, 99));
+    lcd.print(" P:");
+    lcd.print(hasPerson ? "1" : "0");
   }
 }
 
@@ -733,7 +687,7 @@ void setup() {
   dht.begin();
   doorServo.setPeriodHertz(50);
   doorServo.attach(SERVO_PIN, 500, 2400);
-  doorServo.write(0);
+  doorServo.write(100);
   Serial.println("[BOOT] DHT/servo ready");
 
   SPI.begin();
